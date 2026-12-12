@@ -1,120 +1,67 @@
-# Project Autopsy — Frontend
+# Project Autopsy
 
-An evidence-driven engineering investigation console. Project Autopsy reconstructs repository
-history, identifies areas of development friction and structural risk, and connects every finding
-to observable engineering evidence.
+An evidence-driven engineering investigation console. Project Autopsy clones a
+public GitHub repository, reconstructs its history and structure, and presents
+findings that are always traceable to observable evidence (commits, churn,
+complexity, debt markers) — never to invented numbers or developer rankings.
 
-**Stack:** React 19 + TypeScript (strict) + Vite 6 + Tailwind CSS v4 + Recharts + React Router 7 +
-TanStack Query 5 + Zustand + Framer Motion + Lucide.
+**Stack:** React 19 + TypeScript (strict) + Vite 6 + Tailwind CSS v4 + Recharts
+(frontend) · FastAPI + SQLAlchemy/SQLite + Pydantic v2 (backend).
 
-## Run it
+## Run it (two terminals)
+
+Backend (http://localhost:8000):
 
 ```bash
+cd backend
+pip install -r requirements.txt
+uvicorn app.main:app --reload
+```
+
+Frontend (http://localhost:5173):
+
+```bash
+cd frontend
 npm install
-npm run dev        # http://localhost:5173
+npm run dev
 ```
 
-Other scripts:
+Optional env: copy `backend/.env.example` to `backend/.env` to set
+`DATABASE_URL`, `CORS_ORIGINS`, or a `GITHUB_TOKEN` (for higher GitHub API
+limits on the Issues/PRs pages). The frontend reads `VITE_API_URL`
+(default `http://localhost:8000/api`).
 
-```bash
-npm run typecheck  # tsc --noEmit (strict)
-npm run build      # typecheck + production bundle
-npm run preview    # serve the production build
-```
-
-## Routes
-
-```text
-/                                Landing
-/analyze                         Submit a repository URL
-/analysis/:analysisId            Analysis job tracking (per-step status)
-/repository/:repositoryId        Repository workspace (Overview)
-/repository/:repositoryId/code-health
-/repository/:repositoryId/git
-/repository/:repositoryId/friction
-/repository/:repositoryId/hotspots
-/repository/:repositoryId/architecture
-/repository/:repositoryId/debt
-/repository/:repositoryId/testing
-/repository/:repositoryId/documentation
-/repository/:repositoryId/issues
-/repository/:repositoryId/evolution
-/repository/:repositoryId/findings
-/repository/:repositoryId/file/:filePath   File investigation (splat — handles "src/auth/X.tsx")
-```
-
-Every repository route is dynamic: the repository id always comes from the route parameter (see
-`useActiveRepository()`), never from a constant. The only literals referencing the bundled demo
-dataset live in `src/mock/*` (data) and the landing page's sample entry, which derives its target
-from `sampleRepositoryRoute` in `src/mock/repository.ts`.
+On startup the backend seeds a small demo repository
+(`/repository/project-atlas`) so the Landing sample link works without
+cloning anything. Real analyses persist in SQLite
+(`backend/project_autopsy.db`) and survive restarts.
 
 ## Analysis flow
 
 ```text
 Landing → /analyze → submit GitHub URL
-        → api.analyzeRepository() creates an analysis job → { analysisId }
-        → /analysis/:analysisId tracks the job (Pending / Running / Completed / Failed)
-        → completed job resolves the repositoryId
-        → opens /repository/:repositoryId
+        → POST /api/analysis creates a job (in the background: full-history
+          clone, per-file static analysis, one aggregated git-log pass)
+        → GET /api/analysis/:id polls step status (queued/running/completed/failed)
+        → completed job resolves repositoryId
+        → /repository/:repositoryId workspace (Overview, Code Health, Git,
+          Friction, Hotspots, Architecture, Technical Debt, Testing,
+          Documentation, Issues & PRs, Evolution, Findings, File pages)
 ```
 
-The tracking page polls `getAnalysisStatus()` only while the job is in flight and never renders
-synthetic percentage progress — step states come from the job record.
+Every workspace page reads persisted evidence for that repository id from
+`repository_artifacts` in SQLite; unknown ids return 404 and missing signals
+render explicit empty states. Supported sources are Python and
+JavaScript/TypeScript (other files are skipped, by design).
 
-## Architecture
+## Tests
 
-```
-src/
-├── components/
-│   ├── charts/        # Recharts wrappers + custom SVG dependency graph
-│   ├── common/        # Panel, DataTable (sortable/paginated), badges, tabs, filters, skeletons…
-│   ├── evidence/      # EvidenceList, methodology weights, signal disclaimers
-│   ├── findings/      # FindingCard, RecommendationCard
-│   ├── layout/        # AppShell, Sidebar, Header, ExportMenu, BareHeader
-│   └── navigation/    # ⌘K command search (repository-scoped)
-├── hooks/             # TanStack Query hooks, useActiveRepository, useDebounce
-├── mock/              # Realistic mock dataset + in-memory analysis job store (one file per domain)
-├── pages/             # One folder per route
-├── routes/            # Lazy-loaded route table
-├── services/          # api.ts — the ONLY place mock data is resolved
-├── stores/            # Zustand UI store (drawer, search)
-├── types/             # All backend data contracts
-└── utils/             # formatting, severity mapping, series math, download
+```bash
+python -m pytest backend/tests -q        # from repo root (59 tests)
+cd frontend && npm run typecheck && npm run build
 ```
 
-### Conventions
+Backend tests cover the evidence engines plus an end-to-end API test that
+analyzes a real local git fixture (no network) through the HTTP surface.
 
-- **Single repository source of truth.** `AppShell` fetches the repository for the active route and
-  publishes it via outlet context; `useActiveRepository()` exposes it to pages. Repository-specific
-  navigation is always built from `useParams()`.
-- **Repository-relative evidence links.** Mock/domain data stores evidence targets relative to the
-  repository root (e.g. `to: 'git'`, `to: 'file/src/auth/AuthProvider.tsx'`); components prefix them
-  with `/repository/${repositoryId}/`. No domain data contains a concrete repository id in a route.
-- **Components never import `src/mock` directly** (the landing page's sample preview is the only
-  exception, since it previews the bundled dataset by design). All workspace data flows through
-  `src/services/api.ts` via TanStack Query.
-
-### Connecting a real backend (FastAPI)
-
-All data flows through `src/services/api.ts`: `analyzeRepository`, `getAnalysisStatus`,
-`getRepository`, `getHealthMetrics`, `getDevelopmentFriction`, `getHotspots`, `getFileDetails`,
-`getGitForensics`, `getCodeHealth`, `getArchitecture`, `getTechnicalDebt`, `getTestingHealth`,
-`getDocumentationHealth`, `getIssues`, `getPullRequests`, `getEvolution`, `getFindings`,
-`getRecommendations`. Each currently resolves from `src/mock` (the analysis job store simulates a
-worker by deriving step completion from the job's creation timestamp). Replace the bodies with
-`fetch` calls to FastAPI endpoints — the TypeScript contracts in `src/types` are the stable
-interface and require no UI changes.
-
-## Product rules honored by the codebase
-
-- Deterministic signals only; AI appears exclusively as a labeled interpretation layer inside
-  findings and never invents metrics.
-- Evidence-based terminology throughout (development friction, rework signal, risk signal) — no
-  developer blame, ranking, or personality scoring.
-- Missing data renders an explicit empty state, never invented numbers.
-- Restrained dark engineering aesthetic; semantic colors only where information requires them.
-- Accessible: semantic tables, keyboard-navigable controls, visible focus, ARIA labels, risk never
-  communicated by color alone, `prefers-reduced-motion` support.
-
-> Note: this build ships a demonstration dataset. Metrics, commits, files, and findings describe the
-> sample repository `company/project-atlas`, not a real project.
+See `backend/README.md` for the backend/evidence-model details.

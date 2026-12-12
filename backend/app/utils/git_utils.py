@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 def clone_repository(url: str, dest: str) -> bool:
     try:
         result = subprocess.run(
-            ["git", "clone", "--depth=1", url, dest],
+            ["git", "clone", "--quiet", "--", url, dest],
             capture_output=True,
             text=True,
             timeout=300

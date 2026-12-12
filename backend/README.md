@@ -44,7 +44,8 @@ The backend provides evidence-based analysis through these endpoints:
 - `POST /api/analysis` - Create analysis job
 - `GET /api/analysis/{analysisId}` - Get job status
 - `GET /api/repositories/{repositoryId}` - Repository metadata
-- `GET /api/repositories/{repositoryId}/health` - Evidence-based health metrics
+- `GET /api/repositories/{repositoryId}/health` - Evidence-based health summary (HealthData)
+- `GET /api/repositories/{repositoryId}/code-health` - Code health metrics (CodeHealthData)
 - `GET /api/repositories/{repositoryId}/friction` - Development friction with transparent breakdown
 - `GET /api/repositories/{repositoryId}/hotspots` - Code hotspots with evidence
 - `GET /api/repositories/{repositoryId}/findings` - Evidence-backed findings (optional `severity`, `category`, `file` filters)
@@ -52,6 +53,11 @@ The backend provides evidence-based analysis through these endpoints:
 - `GET /api/repositories/{repositoryId}/primary-finding` - Top primary area requiring attention
 - `GET /api/repositories/{repositoryId}/evolution` - Repository evolution timeline
 - `GET /api/repositories/{repositoryId}/git` - Git forensics incl. rework signals
+- `GET /api/repositories/{repositoryId}/architecture`, `/debt`, `/testing`, `/documentation`, `/issues`, `/pulls`, `/files/{path}` - remaining workspace views
+
+Unknown repository ids return 404 on every endpoint. Acquired evidence is
+persisted in the `repository_artifacts` table (SQLite by default), so
+analyses survive backend restarts.
 
 Transparency fields exposed on responses (additive to the frontend contract):
 
@@ -83,15 +89,19 @@ Each finding includes:
 
 The `EvidenceAnalysisService` (`app/services/evidence_analysis_service.py`) is the
 pipeline coordinator that runs the hotspot, friction, correlation, finding,
-rework, testing-gap and evolution engines over the canonical dataset in
-`app/data/synthetic_repo.py`. The service layer (friction, hotspots, findings,
-git, evolution) converts engine output into frontend-shaped payloads.
+rework, testing-gap and evolution engines over a repository's persisted
+per-file evidence. Acquisition (`app/services/repository_acquisition_service.py`)
+clones with full history, runs the Python/JS-TS analyzers per file, and reads
+history with a single `git log --numstat` pass; the result is stored by
+`RepositoryService` and every endpoint service derives its payload from it.
+(`app/data/synthetic_repo.py` remains only as a unit-test fixture and the
+seeded demo repository.)
 
 ## Testing
 
-Run tests with:
+Run tests with (from repo root or from `backend/`):
 ```bash
-python -m pytest tests/ -v
+python -m pytest backend/tests -q
 ```
 
 Tests cover:
@@ -103,10 +113,6 @@ Tests cover:
 - Rework detection (change-revert-change)
 - Testing-gap and evolution (time-aware) analysis
 - Evidence service pipeline over the synthetic repo fixture
-
-Contract checks against the running API (frontend-payload shape) are in
-`test_contracts.py`:
-
-```bash
-python test_contracts.py
-```
+- End-to-end API flow over a real local git fixture: create job → poll →
+  every workspace endpoint → persistence across service instances → 404s
+  (`tests/test_api_integration.py`)

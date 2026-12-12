@@ -97,8 +97,8 @@ export default function Analyze() {
         )}
 
         <p className="mt-6 text-2xs leading-relaxed text-faint">
-          Demo environment: any valid GitHub URL is analyzed against the bundled sample dataset
-          (company/project-atlas).
+          Public GitHub repositories only. The repository is cloned server-side and analyzed
+          (Python and JavaScript/TypeScript sources); large repositories may take a minute.
         </p>
       </main>
     </div>

@@ -26,7 +26,9 @@ class AnalysisStep(BaseModel):
 
 
 class AnalysisJobCreate(BaseModel):
-    repository_url: HttpUrl
+    # Plain str: the route normalizes bare "github.com/owner/repo" input and
+    # validates it against the GitHub repo pattern (HttpUrl would 422 first).
+    repository_url: str
 
 
 class AnalysisJobResponse(BaseModel):
@@ -293,6 +295,9 @@ class Finding(BaseModel):
     recommendation: str
     evidenceLink: Dict[str, str]
     aiInterpretation: Optional[Dict[str, str]] = None
+    confidence: Optional[float] = None
+    category: Optional[str] = None
+    patterns: Optional[List[str]] = None
 
 
 class Recommendation(BaseModel):
@@ -316,7 +321,7 @@ class MonthlyActivity(BaseModel):
 class CommitTypeCount(BaseModel):
     type: str
     count: int
-    pct: int
+    pct: float
     color: str
 
 

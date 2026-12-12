@@ -10,6 +10,14 @@ setup_logging()
 # Initialize database
 init_db()
 
+# Persist the bundled demo dataset so the Landing sample link resolves.
+try:
+    from app.services.repository_service import repository_service
+    repository_service.seed_demo_repositories()
+except Exception:
+    # Seeding is a demo convenience; never block API startup on it.
+    pass
+
 app = FastAPI(
     title="Project Autopsy API",
     description="Software Development Forensics & Engineering Intelligence Platform",

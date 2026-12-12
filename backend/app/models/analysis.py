@@ -67,7 +67,9 @@ class Repository(Base):
     languages = Column(JSON, nullable=True)
     files = Column(Integer, default=0)
     lines_of_code = Column(Integer, default=0)
-    commits = Column(Integer, default=0)
+    # Attribute renamed (DB column still "commits") so it no longer collides
+    # with the `commits` relationship declared below.
+    commit_count = Column("commits", Integer, default=0)
     contributors = Column(Integer, default=0)
     active_days = Column(Integer, default=0)
     age_months = Column(Integer, default=0)
@@ -245,3 +247,26 @@ class DocumentationResult(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     repository = relationship("Repository", back_populates="documentation_result")
+
+
+class RepositoryArtifact(Base):
+    """Persisted raw evidence for one analyzed repository.
+
+    This is the single source of truth every analysis service reads from:
+    the flat `Repository` metadata row plus the per-file evidence, monthly
+    activity and raw commit log captured during acquisition. Stored as JSON
+    because the evidence engines already consume plain dicts; keeping it in
+    its own table lets existing databases gain it via create_all without a
+    migration. The primary key is the id handed to the frontend (a UUID for
+    analyzed repos, or a stable id such as "project-atlas" for the seed demo).
+    """
+
+    __tablename__ = "repository_artifacts"
+
+    id = Column(String(255), primary_key=True)
+    url = Column(String(500), nullable=True)
+    repository = Column(JSON, nullable=False)
+    files = Column(JSON, nullable=False, default=list)
+    monthly = Column(JSON, nullable=False, default=list)
+    commits = Column(JSON, nullable=False, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow)

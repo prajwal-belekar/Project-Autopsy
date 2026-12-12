@@ -1,58 +1,51 @@
-from typing import Dict, Any, List, Optional
-from app.services.repository_service import RepositoryService
+from collections import defaultdict
+from typing import Any, Dict, Optional
+
+from app.services.repository_service import repository_service
 
 
 class DocumentationService:
-    def __init__(self):
-        self.repository_service = RepositoryService()
+    """Documentation inventory grouped by module (docstring/JSDoc heuristic)."""
 
-    async def get_documentation_health(self, repository_id: str) -> Dict[str, Any]:
-        """Get documentation health derived from actual repository source files."""
-        repo_data = await self.repository_service.get_repository(repository_id)
-        if not repo_data:
-            return {
-                "items": [],
-                "inlineStats": [],
-                "note": "No repository data available.",
-            }
-
+    async def get_documentation_health(self, repository_id: str) -> Optional[Dict[str, Any]]:
+        repo_data = await repository_service.get_repository(repository_id)
+        if repo_data is None:
+            return None
         files = repo_data.get("files", [])
-        if not files:
-            return {
-                "items": [],
-                "inlineStats": [],
-                "note": "No source files available for documentation analysis.",
-            }
 
-        # Documented status from file-level documented flag
-        documented_items: List[Dict[str, Any]] = []
-        documented_count = 0
-        not_documented_count = 0
-
+        by_module: Dict[str, Dict[str, int]] = defaultdict(lambda: {"total": 0, "documented": 0})
         for f in files:
-            is_documented = f.get("documented", False)
-            path = f.get("path", "unknown")
-            if is_documented:
-                documented_count += 1
-                documented_items.append(
-                    {
-                        "name": path.split("/")[-1] if "/" in path else path,
-                        "status": "documented",
-                        "evidence": f"File has documentation markers",
-                    }
-                )
-            else:
-                not_documented_count += 1
+            module = f.get("module") or (f.get("path", "").split("/")[0] if "/" in f.get("path", "") else "root")
+            by_module[module]["total"] += 1
+            if f.get("documented"):
+                by_module[module]["documented"] += 1
 
-        # Inline stats
-        total_items = documented_count + not_documented_count
-        inline_stats = [
-            {"label": "Documented", "value": f"{documented_count}"},
-            {"label": "Not Documented", "value": f"{not_documented_count}"},
-        ]
+        items = []
+        documented_count = sum(v["documented"] for v in by_module.values())
+        for module in sorted(by_module):
+            stats = by_module[module]
+            ratio = stats["documented"] / stats["total"] if stats["total"] else 0
+            status = "available" if ratio >= 0.8 else ("partial" if ratio > 0 else "none")
+            items.append({
+                "name": module,
+                "status": status,
+                "evidence": (
+                    f"{stats['documented']} of {stats['total']} source file(s) in {module} "
+                    "contain a module/class/function docstring or JSDoc block."
+                ),
+            })
 
+        total = len(files)
         return {
-            "items": documented_items[:10],  # top 10 for brevity
-            "inlineStats": inline_stats,
-            "note": f"Documentation health: {documented_count} documented, {not_documented_count} not documented out of {total_items} file(s).",
+            "items": items,
+            "inlineStats": [
+                {"label": "Documented Files", "value": str(documented_count)},
+                {"label": "Undocumented Files", "value": str(total - documented_count)},
+                {"label": "Source Files", "value": str(total)},
+            ],
+            "note": (
+                "Documentation status is a detection heuristic over docstrings/JSDoc blocks in "
+                "analyzed source files; it does not judge documentation quality or coverage "
+                "of behavior. README/markdown artifacts are outside this detector."
+            ),
         }

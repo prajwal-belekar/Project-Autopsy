@@ -1,67 +1,74 @@
-from typing import Dict, Any, List, Optional
-from app.services.repository_service import RepositoryService
+from typing import Any, Dict, Optional
+
+from app.services.repository_service import repository_service
+
+_TYPE_MAP = {"TODO": "TODO", "FIXME": "FIXME", "HACK": "HACK", "XXX": "FIXME", "BUG": "FIXME"}
+_SEVERITY_WEIGHT = {"critical": 4, "high": 3, "medium": 2, "low": 1, "informational": 0}
+LARGE_FUNCTION_LOC = 50
+
+
+def _marker_type(raw: str) -> str:
+    return _TYPE_MAP.get(str(raw).upper(), "FIXME")
 
 
 class DebtService:
-    def __init__(self):
-        self.repository_service = RepositoryService()
+    """Technical-debt register built from stored analyzer markers."""
 
-    async def get_debt(self, repository_id: str) -> Dict[str, Any]:
-        """Get technical debt analysis derived from actual repository source files."""
-        repo_data = await self.repository_service.get_repository(repository_id)
-        if not repo_data:
-            return {
-                "counts": {"todo": 0, "fixme": 0, "hack": 0, "largeFunctions": 0, "duplication": 0, "deprecated": 0},
-                "register": [],
-                "note": "No repository data available.",
-            }
-
+    async def get_debt(self, repository_id: str) -> Optional[Dict[str, Any]]:
+        repo_data = await repository_service.get_repository(repository_id)
+        if repo_data is None:
+            return None
         files = repo_data.get("files", [])
-        if not files:
-            return {
-                "counts": {"todo": 0, "fixme": 0, "hack": 0, "largeFunctions": 0, "duplication": 0, "deprecated": 0},
-                "register": [],
-                "note": "No source files available for debt analysis.",
-            }
 
-        # Compute debt counts from file debt_count fields
-        total_todo = 0
-        total_fixme = 0
-        total_hack = 0
-        total_large_functions = 0
-        total_duplication = 0
-        total_deprecated = 0
-        register: List[Dict[str, Any]] = []
+        register = []
+        counts = {"todo": 0, "fixme": 0, "hack": 0, "largeFunctions": 0, "duplication": 0, "deprecated": 0}
+        files_with_debt = 0
 
         for f in files:
-            debt_count = f.get("debt_count", 0)
-            if debt_count > 0:
-                total_todo += debt_count  # simplified: count all as TODO for now
-                register.append(
-                    {
-                        "id": f"debt-{f.get('path', 'unknown')}",
-                        "location": f.get("path", "unknown"),
-                        "line": 0,  # would need precise line from analyzer
-                        "type": "TODO",
-                        "severity": "low" if debt_count < 3 else "medium" if debt_count < 10 else "high",
+            path = f.get("path", "unknown")
+            markers = f.get("debt_markers") or []
+            if markers:
+                files_with_debt += 1
+            elif f.get("debt_count", 0) > 0:
+                files_with_debt += 1
+                markers = [{"line": 0, "type": "TODO", "severity": "low",
+                            "text": f"{f.get('debt_count', 0)} debt marker(s) in {path}"}]
+            for m in markers:
+                mtype = _marker_type(m.get("type", "TODO"))
+                counts[mtype.lower()] += 1
+                severity = m.get("severity", "low")
+                if severity not in _SEVERITY_WEIGHT:
+                    severity = "low"
+                register.append({
+                    "id": f"debt-{path}-{m.get('line', 0)}-{mtype}",
+                    "location": path,
+                    "line": m.get("line", 0),
+                    "type": mtype,
+                    "severity": severity,
+                    "ageDays": 0,
+                    "description": m.get("text", "") or f"{mtype} marker in {path}",
+                })
+            for fn in f.get("functions", []) or []:
+                if fn.get("loc", 0) > LARGE_FUNCTION_LOC:
+                    counts["largeFunctions"] += 1
+                    register.append({
+                        "id": f"debt-{path}-fn-{fn.get('name', 'function')}",
+                        "location": path,
+                        "line": 0,
+                        "type": "Large Function",
+                        "severity": "medium" if fn.get("loc", 0) > 100 else "low",
                         "ageDays": 0,
-                        "description": f"{debt_count} debt marker(s) in {f.get('path', 'unknown')}",
-                    }
-                )
+                        "description": f"Function {fn.get('name', 'anonymous')} spans {fn.get('loc', 0)} lines.",
+                    })
 
-        # Summary counts (simplified mapping)
-        # In a full implementation, we'd parse the actual debt marker types from the analyzer
-        counts = {
-            "todo": total_todo,
-            "fixme": total_fixme,
-            "hack": total_hack,
-            "largeFunctions": total_large_functions,
-            "duplication": total_duplication,
-            "deprecated": total_deprecated,
-        }
+        register.sort(key=lambda r: (-_SEVERITY_WEIGHT.get(r["severity"], 0), r["location"], r["line"]))
 
         return {
             "counts": counts,
-            "register": register[:20],  # top 20 for brevity
-            "note": f"Technical debt analysis: {sum(counts.values())} total markers across {len([f for f in files if f.get('debt_count', 0) > 0])} file(s).",
+            "register": register[:200],
+            "note": (
+                f"Debt markers detected in {files_with_debt} file(s); "
+                f"{counts['largeFunctions']} function(s) exceed {LARGE_FUNCTION_LOC} lines. "
+                "Duplication and deprecated-usage detectors are not enabled in this build, so those counts are 0 by design."
+            ),
         }

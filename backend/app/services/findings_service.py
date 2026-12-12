@@ -1,19 +1,29 @@
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional
+
 from app.services.evidence_analysis_service import EvidenceAnalysisService
-from app.data.synthetic_repo import SYNTHETIC_FILES
+from app.services.repository_service import repository_service
 
 
 class FindingsService:
-    """Evidence-backed findings and mapped recommendations."""
+    """Evidence-backed findings and mapped recommendations for a stored repo."""
 
     def __init__(self):
         self.evidence_service = EvidenceAnalysisService()
+
+    async def _files(self, repository_id: str) -> Optional[List[Dict[str, Any]]]:
+        repo_data = await repository_service.get_repository(repository_id)
+        if repo_data is None:
+            return None
+        return repo_data.get("files", [])
 
     async def get_findings(self, repository_id: str,
                            severity: Optional[str] = None,
                            category: Optional[str] = None,
                            file_path: Optional[str] = None) -> Optional[List[Dict[str, Any]]]:
-        result = self.evidence_service.analyze_file_metrics(SYNTHETIC_FILES)
+        files = await self._files(repository_id)
+        if files is None:
+            return None
+        result = self.evidence_service.analyze_file_metrics(files)
         findings = result["findings"]
 
         if severity:
@@ -26,11 +36,17 @@ class FindingsService:
         return [self._to_frontend_shape(f) for f in findings]
 
     async def get_recommendations(self, repository_id: str) -> Optional[List[Dict[str, Any]]]:
-        result = self.evidence_service.analyze_file_metrics(SYNTHETIC_FILES)
+        files = await self._files(repository_id)
+        if files is None:
+            return None
+        result = self.evidence_service.analyze_file_metrics(files)
         return result["recommendations"]
 
     async def get_primary_finding(self, repository_id: str) -> Optional[Dict[str, Any]]:
-        result = self.evidence_service.analyze_file_metrics(SYNTHETIC_FILES)
+        files = await self._files(repository_id)
+        if files is None:
+            return None
+        result = self.evidence_service.analyze_file_metrics(files)
         findings = result["findings"]
         if not findings:
             return None
@@ -56,7 +72,8 @@ class FindingsService:
             "evidence": finding["evidence"],
             "impact": finding["impact"],
             "recommendation": finding["recommendation"],
-            "evidenceLink": {"label": "View file", "to": f"/repository/placeholder/files/{area}"},
+            # Repository-relative: FindingCard prefixes /repository/{id}/.
+            "evidenceLink": {"label": "View file", "to": f"file/{area}"},
             "confidence": finding["confidence"],
             "category": finding.get("category"),
             "patterns": finding.get("patterns", []),

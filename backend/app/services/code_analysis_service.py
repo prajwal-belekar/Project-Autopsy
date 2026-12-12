@@ -1,215 +1,209 @@
-from typing import Dict, Any, List, Optional
-from app.services.repository_service import RepositoryService
+from collections import defaultdict
+from typing import Any, Dict, List, Optional
+
 from app.services.evidence_analysis_service import EvidenceAnalysisService
+from app.services.repository_service import repository_service
+
+SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "informational": 4}
+
+
+def _level(score: float) -> str:
+    return "high" if score >= 70 else ("moderate" if score >= 30 else "low")
+
+
+def _marker_type(raw: str) -> str:
+    mapping = {"TODO": "TODO", "FIXME": "FIXME", "HACK": "HACK", "XXX": "FIXME", "BUG": "FIXME"}
+    return mapping.get(str(raw).upper(), "FIXME")
 
 
 class CodeAnalysisService:
     def __init__(self):
-        self.repository_service = RepositoryService()
         self.evidence_service = EvidenceAnalysisService()
 
-    async def get_code_health(self, repository_id: str) -> Dict[str, Any]:
-        """Get code health metrics derived from actual repository source files."""
-        repo_data = await self.repository_service.get_repository(repository_id)
-        if not repo_data:
-            return {
-                "metrics": [],
-                "complexityDistribution": [],
-                "largestFiles": [],
-                "largestFunctions": [],
-                "coupling": [],
-            }
-
+    async def get_code_health(self, repository_id: str) -> Optional[Dict[str, Any]]:
+        """Code-health metrics derived from stored analyzer evidence."""
+        repo_data = await repository_service.get_repository(repository_id)
+        if repo_data is None:
+            return None
         files = repo_data.get("files", [])
         if not files:
-            return {
-                "metrics": [],
-                "complexityDistribution": [],
-                "largestFiles": [],
-                "largestFunctions": [],
-                "coupling": [],
-            }
+            return {"metrics": [], "complexityDistribution": [], "largestFiles": [],
+                    "largestFunctions": [], "coupling": []}
 
-        # Compute friction and get factor scores
         friction = self.evidence_service.compute_friction(files)
         factor_scores = friction.get("factor_scores", {}) if friction else {}
 
-        # Build simple health metrics from factor scores
-        metrics = [
-            {
-                "label": "Complexity",
-                "score": factor_scores.get("complexity", 0),
-                "severity": "medium" if factor_scores.get("complexity", 0) > 50 else "low",
-                "hint": f"Complexity signal: {factor_scores.get('complexity', 0):.0f}/100",
-            },
-            {
-                "label": "Churn",
-                "score": factor_scores.get("churn", 0),
-                "severity": "medium" if factor_scores.get("churn", 0) > 50 else "low",
-                "hint": f"Churn signal: {factor_scores.get('churn', 0):.0f}/100",
-            },
-            {
-                "label": "Test Coverage Gap",
-                "score": factor_scores.get("test_gap", 0),
-                "severity": "high" if factor_scores.get("test_gap", 0) > 70 else ("medium" if factor_scores.get("test_gap", 0) > 40 else "low"),
-                "hint": f"Testing gap signal: {factor_scores.get('test_gap', 0):.0f}/100",
-            },
-        ]
-
-        # Simplified distribution - count files in complexity bands
-        complexity_distribution = []
-        for band, label in [("0-10", "Very Low"), ("11-20", "Low"), ("21-30", "Medium"), ("31-50", "High"), ("51+", "Very High")]:
-            count = sum(1 for f in files if f.get("complexity", 0) < {"0-10": 11, "11-20": 21, "21-30": 31, "31-50": 51, "51+": 9999}[band])
-            complexity_distribution.append({"band": band, "files": count, "label": label})
-
-        # Top 5 files by LOC
-        largest_files = sorted(files, key=lambda f: f.get("loc", 0), reverse=True)[:5]
-        largest_files_info = [
-            {
-                "path": f.get("path", ""),
-                "loc": f.get("loc", 0),
-                "complexity": f.get("complexity", 0),
+        def metric(label, key):
+            score = factor_scores.get(key, 0)
+            severity = "high" if score >= 70 else ("medium" if score >= 40 else "low")
+            return {
+                "label": label,
+                "score": int(round(score)),
+                "status": {"high": "at risk", "medium": "watch", "low": "stable"}[severity],
+                "severity": severity,
+                "hint": f"{label} signal: {score:.0f}/100",
             }
-            for f in largest_files
+
+        metrics = [metric("Complexity", "complexity"), metric("Churn", "churn"), metric("Test Coverage Gap", "test_gap")]
+
+        bands = [(0, 10, "0-10"), (11, 20, "11-20"), (21, 30, "21-30"), (31, 50, "31-50"), (51, None, "51+")]
+        complexity_distribution = [
+            {"band": label, "files": sum(1 for f in files if lo <= f.get("complexity", 0) and (hi is None or f.get("complexity", 0) <= hi))}
+            for lo, hi, label in bands
         ]
 
-        # Coupling summary - top modules by coupling count
-        coupling_summary: Dict[str, int] = {}
-        for f in files:
-            module = f.get("path", "").split("/")[0] if "/" in f.get("path", "") else "root"
-            coupling_summary[module] = coupling_summary.get(module, 0) + f.get("coupling", 0)
-        coupling_list = sorted(coupling_summary.items(), key=lambda x: x[1], reverse=True)[:5]
-        coupling_list_info = [
-            {"module": mod, "coupling": count}
-            for mod, count in coupling_list
+        largest_files = [
+            {"path": f.get("path", ""), "loc": f.get("loc", 0), "complexity": int(round(f.get("complexity", 0)))}
+            for f in sorted(files, key=lambda x: x.get("loc", 0), reverse=True)[:8]
         ]
+
+        functions = []
+        for f in files:
+            for fn in f.get("functions", []) or []:
+                functions.append({
+                    "name": fn.get("name", "anonymous"),
+                    "path": f.get("path", ""),
+                    "loc": fn.get("loc", 0),
+                    "complexity": fn.get("complexity", 0),
+                })
+        largest_functions = sorted(functions, key=lambda x: x["loc"], reverse=True)[:8]
+
+        coupling = self._coupling_summary(files)
 
         return {
             "metrics": metrics,
             "complexityDistribution": complexity_distribution,
-            "largestFiles": largest_files_info,
-            "coupling": coupling_list_info,
+            "largestFiles": largest_files,
+            "largestFunctions": largest_functions,
+            "coupling": coupling,
         }
 
-    async def get_file_details(self, repository_id: str, file_path: str) -> Dict[str, Any]:
-        """Get detailed information about a specific repository file."""
-        repo_data = await self.repository_service.get_repository(repository_id)
-        if not repo_data:
-            return {
-                "path": file_path,
-                "module": "core",
-                "language": "TypeScript",
-                "loc": 100,
-                "functions": 5,
-                "classes": 1,
-                "imports": 10,
-                "complexity": 5,
-                "revisions": 10,
-                "linesAdded": 50,
-                "linesDeleted": 20,
-                "bugFixes": 1,
-                "reverts": 0,
-                "risk": 10,
-                "riskSeverity": "low",
-                "churnLevel": "low",
-                "testSignal": "low",
-                "debtCount": 0,
-                "coupling": {"afferent": 1, "efferent": 1},
-                "summary": "...",
-                "structure": {"functions": [], "classes": [], "imports": []},
-                "history": [],
-                "findings": [],
-                "debt": [],
-            }
+    def _coupling_summary(self, files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        fan_out: Dict[str, int] = defaultdict(int)
+        importers: Dict[str, set] = defaultdict(set)
+        modules = {f.get("module") or (f.get("path", "").split("/")[0] if "/" in f.get("path", "") else "root") for f in files}
+        for f in files:
+            module = f.get("module") or (f.get("path", "").split("/")[0] if "/" in f.get("path", "") else "root")
+            for imp in f.get("imports", []) or []:
+                fan_out[module] += 1
+                source = str(imp.get("source", ""))
+                for other in modules:
+                    if other != module and other in source:
+                        importers[other].add(module)
+        rows = []
+        max_total = max((fan_out.get(m, 0) + len(importers.get(m, set())) for m in modules), default=1) or 1
+        for module in modules:
+            fan_in = len(importers.get(module, set()))
+            out = fan_out.get(module, 0)
+            total = fan_in + out
+            rows.append({
+                "module": module,
+                "fanIn": fan_in,
+                "fanOut": out,
+                "score": int(round(total / max_total * 100)) if total else 0,
+            })
+        return sorted(rows, key=lambda r: r["score"], reverse=True)
 
+    async def get_file_details(self, repository_id: str, file_path: str) -> Optional[Dict[str, Any]]:
+        """File investigation payload from stored evidence; None → 404."""
+        repo_data = await repository_service.get_repository(repository_id)
+        if repo_data is None:
+            return None
         files = repo_data.get("files", [])
-        # Find the matching file (path is relative to repo root)
-        matching = [f for f in files if f.get("path") == file_path or f.get("path").endswith("/" + file_path)]
-
+        matching = [f for f in files if f.get("path") == file_path]
         if not matching:
-            # File not in our acquired set; return a minimal stub
-            return {
-                "path": file_path,
-                "module": "core",
-                "language": "TypeScript",
-                "loc": 100,
-                "functions": 5,
-                "classes": 1,
-                "imports": 10,
-                "complexity": 5,
-                "revisions": 0,
-                "linesAdded": 0,
-                "linesDeleted": 0,
-                "bugFixes": 0,
-                "reverts": 0,
-                "risk": 0,
-                "riskSeverity": "low",
-                "churnLevel": "low",
-                "testSignal": "low",
-                "debtCount": 0,
-                "coupling": {"afferent": 1, "efferent": 1},
-                "summary": "File not found in acquired data.",
-                "structure": {"functions": [], "classes": [], "imports": []},
-                "history": [],
-                "findings": [],
-                "debt": [],
-            }
-
+            # Tolerate leading-slash / partial paths from links.
+            matching = [f for f in files if f.get("path", "").endswith("/" + file_path.lstrip("/"))]
+        if not matching:
+            return None
         f = matching[0]
+        path = f.get("path", file_path)
+
+        analysis = self.evidence_service.analyze_file_metrics(files)
+        hotspot = next((h for h in analysis.get("hotspots", []) if h.get("file_path") == path), None)
+        risk = int(round(hotspot["score"])) if hotspot else 0
+        risk_severity = hotspot["risk_severity"] if hotspot else "low"
+        churn_level = _level(hotspot["signals"]["churn"]) if hotspot else "low"
+        test_signal = _level(100 - hotspot["signals"]["test_gap"]) if hotspot else \
+            ("high" if f.get("test_signal", 0) >= 50 else "low")
+
+        from app.services.findings_service import FindingsService
+        svc = FindingsService()
+        all_findings = [svc._to_frontend_shape(x) for x in analysis.get("findings", [])]
+        file_findings = [x for x in all_findings if x.get("area") == path]
+
+        history = []
+        for c in repo_data.get("commits", []):
+            entry = next((x for x in c.get("files", []) if x.get("path") == path), None)
+            if entry:
+                history.append({
+                    "hash": (c.get("hash") or "")[:7],
+                    "date": (c.get("date") or "")[:10],
+                    "type": c.get("type", "Other"),
+                    "message": c.get("message", ""),
+                    "added": entry.get("additions", 0),
+                    "deleted": entry.get("deletions", 0),
+                    "author": c.get("author", ""),
+                })
+        history.reverse()
+
+        debt = [
+            {
+                "line": m.get("line", 0),
+                "type": _marker_type(m.get("type", "TODO")),
+                "severity": m.get("severity", "low") if m.get("severity") in SEVERITY_ORDER else "low",
+                "ageDays": 0,
+                "text": m.get("text", ""),
+            }
+            for m in f.get("debt_markers", []) or []
+        ]
+
+        afferent = sum(
+            1 for other in files if other.get("path") != path
+            and any(path.replace("/", ".").removesuffix(".py") in str(i.get("source", ""))
+                    or path.split("/")[0] in str(i.get("source", "")) for i in (other.get("imports", []) or []))
+        )
 
         return {
-            "path": f.get("path", file_path),
-            "module": f.get("path", "").split("/")[0] if "/" in f.get("path", "") else "root",
-            "language": self._detect_language(f.get("path", "")),
+            "path": path,
+            "module": f.get("module") or (path.split("/")[0] if "/" in path else "root"),
+            "language": f.get("language") or self._detect_language(path),
             "loc": f.get("loc", 0),
-            "functions": 0,
-            "classes": 0,
-            "imports": f.get("coupling", 0),
-            "complexity": f.get("complexity", 0),
+            "functions": len(f.get("functions", []) or []),
+            "classes": len(f.get("classes", []) or []),
+            "imports": len(f.get("imports", []) or []),
+            "complexity": int(round(f.get("complexity", 0))),
             "revisions": f.get("revisions", 0),
-            "linesAdded": 0,
-            "linesDeleted": 0,
+            "linesAdded": f.get("additions", f.get("churn", 0) // 2),
+            "linesDeleted": f.get("deletions", f.get("churn", 0) // 2),
             "bugFixes": f.get("bug_fixes", 0),
             "reverts": f.get("reverts", 0),
-            "risk": f.get("score", 0) if f.get("score") else 0,
-            "riskSeverity": self._risk_severity(f.get("score", 0)) if f.get("score") else "low",
-            "churnLevel": self._churn_level(f.get("churn", 0)),
-            "testSignal": f.get("test_signal", "low"),
-            "debtCount": f.get("debt_count", 0),
-            "coupling": {"afferent": 1, "efferent": f.get("coupling", 0)},
-            "summary": f"File: {f.get('path', '')} — complexity {f.get('complexity', 0)}, churn {f.get('churn', 0)}, debt markers {f.get('debt_count', 0)}.",
-            "structure": {"functions": [], "classes": [], "imports": []},
-            "history": [],
-            "findings": [],
-            "debt": [],
+            "risk": risk,
+            "riskSeverity": risk_severity,
+            "churnLevel": churn_level,
+            "testSignal": test_signal,
+            "debtCount": f.get("debt_count", len(debt)),
+            "coupling": {"afferent": afferent, "efferent": len(f.get("imports", []) or [])},
+            "summary": (
+                f"Complexity {int(round(f.get('complexity', 0)))}, churn {f.get('churn', 0)} lines over "
+                f"{f.get('revisions', 0)} revisions, {f.get('bug_fixes', 0)} bug-fix commits, "
+                f"{f.get('debt_count', 0)} debt marker(s)."
+            ),
+            "structure": {
+                "functions": f.get("functions", []) or [],
+                "classes": f.get("classes", []) or [],
+                "imports": [
+                    {"source": i.get("source", ""), "kind": "import", "symbols": i.get("symbols", [])}
+                    for i in f.get("imports", []) or []
+                ],
+            },
+            "history": history,
+            "findings": file_findings,
+            "debt": debt,
         }
 
     @staticmethod
     def _detect_language(path: str) -> str:
         ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
-        ext_map = {
-            ".py": "Python",
-            ".js": "JavaScript",
-            ".jsx": "JavaScript",
-            ".ts": "TypeScript",
-            ".tsx": "TypeScript",
-        }
-        return ext_map.get(ext, "Other")
-
-    @staticmethod
-    def _risk_severity(score: int) -> str:
-        if score >= 70:
-            return "critical"
-        elif score >= 50:
-            return "high"
-        elif score >= 30:
-            return "medium"
-        return "low"
-
-    @staticmethod
-    def _churn_level(churn: int) -> str:
-        if churn >= 1000:
-            return "high"
-        elif churn >= 500:
-            return "moderate"
-        return "low"
+        return {"py": "Python", "js": "JavaScript", "jsx": "JavaScript",
+                "ts": "TypeScript", "tsx": "TypeScript"}.get(ext, "Other")

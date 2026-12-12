@@ -1,37 +1,47 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks
-from pydantic import HttpUrl
-from app.schemas.analysis import (
-    AnalysisJobCreate,
-    AnalysisJobResponse,
-    AnalysisJobStatus,
-    AnalyzeResult,
-)
-from app.services.repository_service import RepositoryService
-from app.services.analysis_service import AnalysisService
+import re
 import uuid
+
+from fastapi import APIRouter, BackgroundTasks, HTTPException
+
+from app.schemas.analysis import AnalysisJobCreate, AnalysisJobResponse, AnalysisJobStatus
+from app.services.analysis_service import AnalysisService
 
 router = APIRouter()
 
-repository_service = RepositoryService()
 analysis_service = AnalysisService()
+
+# Same rule as the frontend (frontend/src/services/api.ts GITHUB_URL_RE),
+# applied to the normalized URL so bare "github.com/owner/repo" is accepted.
+GITHUB_REPO_RE = re.compile(
+    r"^https?://github\.com/[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9]/[A-Za-z0-9._-]+?$", re.IGNORECASE
+)
+
+
+def normalize_github_url(raw: str) -> str:
+    url = raw.strip()
+    if url.lower().startswith("http://"):
+        url = "https://" + url[7:]
+    elif not url.lower().startswith("https://"):
+        url = "https://" + url.lstrip("/")
+    url = url.rstrip("/")
+    if url.lower().endswith(".git"):
+        url = url[:-4]
+    return url
 
 
 @router.post("/analysis", response_model=AnalysisJobResponse)
 async def analyzeRepository(url: AnalysisJobCreate, background_tasks: BackgroundTasks):
-    repository_url = str(url.repository_url)
-    
-    if "github.com" not in repository_url.lower():
-        raise HTTPException(status_code=400, detail="Only GitHub repositories are supported")
-    
-    if "/private" in repository_url.lower():
-        raise HTTPException(status_code=400, detail="Private repositories require authentication")
-    
+    repository_url = normalize_github_url(str(url.repository_url))
+
+    if not GITHUB_REPO_RE.match(repository_url):
+        raise HTTPException(status_code=400, detail="Only public github.com repositories are supported")
+
     analysis_id = str(uuid.uuid4())
-    
+
     await analysis_service.create_analysis_job(analysis_id, repository_url)
-    
+
     background_tasks.add_task(analysis_service.run_analysis, analysis_id)
-    
+
     return {"analysis_id": analysis_id, "status": "queued"}
 
 

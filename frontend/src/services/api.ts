@@ -34,7 +34,7 @@ import type {
 
 export const GITHUB_URL_RE = /^(?:https?:\/\/)?github\.com\/[a-zA-Z0-9-]+\/[a-zA-Z0-9-._]+(?<!\.git)\/?$/i;
 
-export const BASE_URL = "http://localhost:8000/api";
+export const BASE_URL = (import.meta.env.VITE_API_URL ?? "http://localhost:8000/api").replace(/\/+$/, "");
 
 const delay = (ms = 300): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -50,19 +50,19 @@ export interface AnalyzeResult {
 /** Kick off an analysis. Returns the analysis job id to track via getAnalysisStatus(). */
 export const api = {
   async analyzeRepository(url: string): Promise<AnalyzeResult> {
-    await delay(500);
-    if (!GITHUB_URL_RE.test(url.trim())) {
+    await delay(200);
+    const trimmed = url.trim();
+    if (!GITHUB_URL_RE.test(trimmed)) {
       throw error("INVALID_URL", "Repository URL is invalid.");
     }
-    if (/private/i.test(url)) {
-      throw error("AUTH_REQUIRED", "This repository requires authentication.");
-    }
+    // Normalize bare "github.com/owner/repo" input for the backend.
+    const repositoryUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
     const response = await fetch(`${BASE_URL}/analysis`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ repository_url: url }),
+      body: JSON.stringify({ repository_url: repositoryUrl }),
     });
     const data = await response.json();
     if (!response.ok) {
@@ -82,7 +82,17 @@ export const api = {
     if (!response.ok) {
       throw error("ANALYSIS_NOT_FOUND", data.detail || "Analysis job not found.");
     }
-    return data;
+    // Backend returns snake_case (created_at/repository_id); the UI contract
+    // is camelCase — map once, here, so pages never see the difference.
+    return {
+      id: data.id,
+      url: data.url,
+      status: data.status,
+      createdAt: data.created_at ?? data.createdAt ?? "",
+      repositoryId: data.repository_id ?? data.repositoryId ?? null,
+      error: data.error ?? null,
+      steps: data.steps ?? [],
+    };
   },
 
   async getRepository(id: string): Promise<Repository> {
@@ -131,7 +141,8 @@ export const api = {
   },
 
   async getFileDetails(_id: string, path: string): Promise<FileDetails> {
-    const response = await fetch(`${BASE_URL}/repositories/${_id}/files/${path}`);
+    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+    const response = await fetch(`${BASE_URL}/repositories/${_id}/files/${encodedPath}`);
     const data = await response.json();
     if (!response.ok) {
       throw error("NOT_FOUND", data.detail || "File not found.");
@@ -149,7 +160,7 @@ export const api = {
   },
 
   async getCodeHealth(_id: string): Promise<CodeHealthData> {
-    const response = await fetch(`${BASE_URL}/repositories/${_id}/health`);
+    const response = await fetch(`${BASE_URL}/repositories/${_id}/code-health`);
     const data = await response.json();
     if (!response.ok) {
       throw error("NOT_FOUND", data.detail || "Repository not found.");

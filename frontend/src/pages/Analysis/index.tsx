@@ -50,7 +50,7 @@ export default function Analysis() {
                 </h1>
                 <p className="mt-1 text-xs leading-relaxed text-dim">
                   {error instanceof Error ? error.message : 'No analysis state is available for this id.'}{' '}
-                  In the demo environment analysis jobs are held in memory only.
+                  Verify the id, or start a new analysis.
                 </p>
               </div>
             </div>

@@ -4,9 +4,51 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime
 
 
+def _month_key(issue: Dict[str, Any], field: str) -> Optional[str]:
+    value = issue.get(field) or ""
+    return value[:7] if len(value) >= 7 else None
+
+
+def _monthly_issue_trend(open_issues: list, closed_issues: list) -> list:
+    """Opened/closed/bug-labeled counts per month (sampled lists)."""
+    months: Dict[str, Dict[str, Any]] = {}
+
+    def row(month):
+        return months.setdefault(month, {"month": month, "opened": 0, "closed": 0, "bugs": 0})
+
+    for issue in open_issues + closed_issues:
+        created = _month_key(issue, "created_at")
+        if created:
+            row(created)["opened"] += 1
+            labels = [l.get("name", "").lower() for l in issue.get("labels", [])]
+            if any("bug" in l for l in labels):
+                row(created)["bugs"] += 1
+        closed = _month_key(issue, "closed_at")
+        if closed:
+            row(closed)["closed"] += 1
+    return [months[m] for m in sorted(months)]
+
+
+def _monthly_pr_trend(open_prs: list, closed_prs: list) -> list:
+    months: Dict[str, Dict[str, Any]] = {}
+
+    def row(month):
+        return months.setdefault(month, {"month": month, "opened": 0, "merged": 0})
+
+    for pr in open_prs + closed_prs:
+        created = _month_key(pr, "created_at")
+        if created:
+            row(created)["opened"] += 1
+        merged = _month_key(pr, "merged_at")
+        if merged:
+            row(merged)["merged"] += 1
+    return [months[m] for m in sorted(months)]
+
+
 class GithubService:
     def __init__(self):
-        self.token = os.environ.get("GITHUB_TOKEN", "")
+        from app.core.config import settings
+        self.token = settings.GITHUB_TOKEN or os.environ.get("GITHUB_TOKEN", "")
         self.headers = {
             "Accept": "application/vnd.github.v3+json",
         }
@@ -58,7 +100,7 @@ class GithubService:
                     updated_at = i.get("updated_at")
                     if updated_at:
                         dt = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
-                        if (now - dt.replace(tzinfo=None)).days > 90:
+                        if (now - dt.replace(tzinfo=None)).days > 60:
                             stale_count += 1
                     
                     # Labels check
@@ -99,7 +141,7 @@ class GithubService:
                     "stale": stale_count,
                     "bugs": bugs_count,
                     "enhancements": enhancements_count,
-                    "trend": [],
+                    "trend": _monthly_issue_trend(open_issues, closed_issues),
                     "top": top_issues,
                 }
             except Exception as e:
@@ -146,15 +188,28 @@ class GithubService:
                         dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
                         open_days = (now - dt.replace(tzinfo=None)).days
 
+                    # Per-PR file stats (the list endpoint does not include them).
+                    additions = deletions = file_count = 0
+                    try:
+                        files_url = f"https://api.github.com/repos/{owner}/{repo}/pulls/{pr.get('number')}/files?per_page=100"
+                        resp_files = await client.get(files_url, headers=self.headers, timeout=10.0)
+                        if resp_files.status_code == 200:
+                            pr_files = resp_files.json()
+                            file_count = len(pr_files)
+                            additions = sum(f.get("additions", 0) for f in pr_files)
+                            deletions = sum(f.get("deletions", 0) for f in pr_files)
+                    except Exception:
+                        pass
+
                     top_prs.append({
                         "id": f"pr-{pr.get('number')}",
                         "number": pr.get("number"),
                         "title": pr.get("title", ""),
                         "state": pr.get("state", "open"),
-                        "additions": 0,
-                        "deletions": 0,
+                        "additions": additions,
+                        "deletions": deletions,
                         "openDays": open_days,
-                        "files": 0,
+                        "files": file_count,
                     })
 
                 return {
@@ -163,7 +218,7 @@ class GithubService:
                     "closed": truly_closed,
                     "longRunning": long_running_count,
                     "reopened": 0,
-                    "trend": [],
+                    "trend": _monthly_pr_trend(open_prs, closed_prs),
                     "top": top_prs,
                 }
             except Exception:

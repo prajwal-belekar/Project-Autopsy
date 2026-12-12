@@ -186,6 +186,9 @@ export interface Finding {
   recommendation: string;
   evidenceLink: { label: string; to: string };
   aiInterpretation?: { text: string; disclaimer: string };
+  confidence?: number;
+  category?: string;
+  patterns?: string[];
 }
 
 export interface Recommendation {
